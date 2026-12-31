@@ -31,6 +31,11 @@ declare type LODChangedEventListener = (args: {
 
 /**
  * The interval in frames between two updates of the LODs. It grows while the framerate is low.
+ * @requires Number.isInteger(interval) && 1 <= interval && interval <= 10
+ * @ensures range: 1 <= result && result <= 10
+ * @ensures slow: implies(fps < 40 && interval < 10, result === interval + 1)
+ * @ensures fast: implies(fps >= 60 && interval > 1, result === interval - 1)
+ * @ensures steady: implies(40 <= fps && fps < 60, result === interval)
  */
 function getNextUpdateInterval(fps: number, interval: number): number {
     if (fps < 40 && interval < 10) return interval + 1;
@@ -40,6 +45,10 @@ function getNextUpdateInterval(fps: number, interval: number): number {
 
 /**
  * Whether the LODs are updated in a frame. With the interval 0 every frame, with 2 every second frame.
+ * @numeric int
+ * @requires 0 <= frame && 0 <= interval
+ * @ensures everyFrame: implies(interval === 0 || interval === 1, result)
+ * @ensures everySecond: implies(interval === 2, result === (frame % 2 === 0))
  */
 function isUpdateFrame(frame: number, interval: number): boolean {
     return !(interval > 0 && frame % interval != 0);
@@ -47,6 +56,11 @@ function isUpdateFrame(frame: number, interval: number): boolean {
 
 /**
  * Whether rendering updates the LODs.
+ * @ensures postprocessing: implies(opaqueCount === 1 && (materialName === 'EffectMaterial' || materialName === 'CopyShader'), !result)
+ * @ensures cubeCamera: implies(cameraParentType === 'CubeCamera', !result)
+ * @ensures shadowMap: implies(stack >= 1 && cameraType === 'OrthographicCamera', !result)
+ * @ensures singleObject: implies(opaqueCount === 1 && materialName === '' && cameraParentType === undefined && stack === 0, result)
+ * @ensures scene: implies(opaqueCount !== 1 && cameraParentType !== 'CubeCamera' && stack === 0, result)
  */
 function updatesLODsOnRender(opaqueCount: number, materialName: string | undefined, cameraParentType: string | undefined, cameraType: string, stack: number): boolean {
     // check if we're rendering a postprocessing pass
@@ -62,6 +76,10 @@ function updatesLODsOnRender(opaqueCount: number, materialName: string | undefin
 
 /**
  * The density of a mesh LOD. Newer files have one density per primitive.
+ * @requires !(density < 0) && (primitiveDensity === undefined || !(primitiveDensity < 0))
+ * @ensures positive: result > 0
+ * @ensures primitive: primitiveDensity === undefined || !(primitiveDensity > 0) || result === primitiveDensity
+ * @ensures old: primitiveDensity !== undefined || !(density > 0) || result === density
  */
 function getLevelDensity(primitiveDensity: number | undefined, density: number): number {
     return primitiveDensity || density || .00001;
@@ -69,6 +87,9 @@ function getLevelDensity(primitiveDensity: number | undefined, density: number):
 
 /**
  * Whether a mesh LOD stays below the target density, which is the desired max amount of triangles when the mesh fills the screen.
+ * @requires density > 0 && targetDensity > 0 && coverage > 0
+ * @ensures full: implies(coverage === 1, result === (density < targetDensity))
+ * @ensures detailed: implies(density >= targetDensity && coverage <= 1, !result)
  */
 function isBelowTargetDensity(density: number, coverage: number, targetDensity: number): boolean {
     const resultingDensity = density / coverage;
@@ -78,8 +99,20 @@ function isBelowTargetDensity(density: number, coverage: number, targetDensity: 
 /**
  * The texture LOD with the lowest resolution that is still larger than the texture on the screen. Level 0 has the highest resolution.
  * The result is -1 if saveData or a mobile device rules out every LOD that is large enough.
+ * @ensures inRange: -1 <= result && result < heights.length
+ * @ensures found: implies(!saveData && !isMobile && heights.length > 0, result >= 0)
+ * @ensures saveData: implies(saveData && result >= 0, !(heights[result] >= 2048))
+ * @ensures mobile: implies(isMobile && result >= 0, !(heights[result] > 4096))
+ * @ensures sharp: implies(result > 0, heights[result] > pixelSize)
+ * @ensures smallest: implies(!saveData && !isMobile && result >= 0 && result + 1 < heights.length, !(heights[result + 1] > pixelSize))
  */
 function selectTextureLevel(heights: readonly number[], pixelSize: number, saveData: boolean, isMobile: boolean): number {
+    /**
+     * @invariant -1 <= i && i < heights.length
+     * @invariant i >= 0 || saveData || isMobile || heights.length === 0
+     * @invariant saveData || isMobile || i + 1 >= heights.length || !(heights[i + 1] > pixelSize)
+     * @decreases i + 1
+     */
     for (let i = heights.length - 1; i >= 0; i--) {
         if (saveData && heights[i] >= 2048) {
             continue; // skip 2k textures when saveData is enabled
@@ -93,6 +126,10 @@ function selectTextureLevel(heights: readonly number[], pixelSize: number, saveD
 
 /**
  * The size of an object on the screen in pixels.
+ * @requires 0 < canvasHeight && canvasHeight <= 100000 && 0.25 <= devicePixelRatio && devicePixelRatio <= 16 && 0 <= coverage && coverage <= 100
+ * @ensures invisible: implies(coverage === 0, result === 0)
+ * @ensures quarter: implies(coverage === 0.25 && canvasHeight === 1000 && devicePixelRatio === 1 && !isModelViewer, result === 1000)
+ * @ensures modelViewer: implies(coverage === 0.25 && canvasHeight === 1000 && devicePixelRatio === 1 && isModelViewer, result === 1500)
  */
 function getPixelSizeOnScreen(canvasHeight: number, devicePixelRatio: number, coverage: number, isModelViewer: boolean): number {
     let factor = coverage * 4;
@@ -105,6 +142,11 @@ function getPixelSizeOnScreen(canvasHeight: number, devicePixelRatio: number, co
 
 /**
  * The distance of a box from the center of the screen in one direction. A box that covers the center when it is enlarged has the distance 0.
+ * @requires -1000 <= min && min <= max && max <= 1000
+ * @ensures nonNegative: result >= 0
+ * @ensures center: implies(min === -0.5 && max === 0.25, result === 0)
+ * @ensures side: implies((min === 1 && max === 1.5) || (min === -1.5 && max === -1), result === 1)
+ * @ensures edge: result === 0 || result === Math.min(Math.abs(min), Math.abs(max))
  */
 function getDistanceFromCenter(min: number, max: number): number {
     // enlarge
@@ -117,6 +159,10 @@ function getDistanceFromCenter(min: number, max: number): number {
 
 /**
  * A factor for the quality, which is lower for objects at the edges of vision.
+ * @requires 0 <= distance && distance <= 1.5
+ * @ensures center: implies(distance === 0, result === 3.375)
+ * @ensures edge: implies(distance >= 1, result <= 0.125)
+ * @ensures positive: result >= 0
  */
 function getCentrality(distance: number): number {
     const centerBoost = 1.5;
@@ -126,6 +172,9 @@ function getCentrality(distance: number): number {
 
 /**
  * The depth of a box in relation to its size on the screen.
+ * @requires 0 <= depth && depth <= 1e6 && 0.001 <= size && size <= 1e6 && 0 <= sizeOnScreen && sizeOnScreen <= 1000
+ * @ensures cube: implies(depth === size, result === sizeOnScreen)
+ * @ensures flat: implies(depth === 0, result === 0)
  */
 function getDepthOnScreen(depth: number, size: number, sizeOnScreen: number): number {
     return depth / size * sizeOnScreen;
@@ -133,6 +182,9 @@ function getDepthOnScreen(depth: number, size: number, sizeOnScreen: number): nu
 
 /**
  * Whether the textures of a material change to a LOD. Without an override, the quality never decreases.
+ * @ensures first: implies(current === undefined && override === undefined, result)
+ * @ensures better: implies(override === undefined && current !== undefined, result === (level < current))
+ * @ensures override: override === undefined || !(override >= 0) || result === (current !== override)
  */
 function changesTextureLOD(current: number | undefined, level: number, override: number | undefined): boolean {
     if (override !== undefined && override >= 0) return current !== override;
@@ -141,6 +193,12 @@ function changesTextureLOD(current: number | undefined, level: number, override:
 
 /**
  * Whether the bounds of a skinned mesh are updated. An interval of 0 or below disables this.
+ * @numeric int
+ * @requires 0 <= frame && 0 <= offset && frame <= 1000000000 && offset <= 1000000000
+ * @ensures disabled: implies(interval <= 0, !result)
+ * @ensures everyFrame: implies(interval === 1, result)
+ * @ensures staggered: implies(interval === 30 && frame + offset === 60, result)
+ * @ensures between: implies(interval === 30 && frame + offset === 61, !result)
  */
 function updatesSkinnedMeshBounds(frame: number, offset: number, interval: number): boolean {
     return interval > 0 && (frame + offset) % interval === 0;

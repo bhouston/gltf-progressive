@@ -15,6 +15,10 @@ export function getParam(name: string): boolean | string {
 
 /**
  * The value of a query parameter: `?name` turns it on, `?name=0` and `?name=false` turn it off, and any other value is returned as it is.
+ * @ensures missing: implies(param === null, result === false)
+ * @ensures off: implies(param === '0' || param === 'false', result === false)
+ * @ensures on: implies(param === '', result === true)
+ * @ensures value: implies(param !== null && param !== '' && param !== '0' && param !== 'false', result === param)
  */
 export function parseParam(param: string | null): boolean | string {
     if (param == null || param === "0" || param === "false") return false;
@@ -24,6 +28,9 @@ export function parseParam(param: string | null): boolean | string {
 
 /**
  * Resolves the path of a LOD file, which is relative to the file that refers to it.
+ * @ensures noSource: implies(source === undefined, result === uri)
+ * @ensures absolute: implies(uri.startsWith('https://') || uri.startsWith('http://') || uri.startsWith('data:') || uri.startsWith('blob:'), result === uri)
+ * @ensures folder: implies(source !== undefined && source.includes('/') && !uri.startsWith('/') && !uri.startsWith('./') && !uri.startsWith('http') && !uri.startsWith('data:') && !uri.startsWith('blob:'), result === source.substring(0, source.lastIndexOf('/') + 1) + uri)
  */
 export function resolveUrl(source: string | undefined, uri: string): string {
     if (uri === undefined || source === undefined) {
@@ -43,6 +50,10 @@ export function resolveUrl(source: string | undefined, uri: string): string {
         const basePath = source.substring(0, pathIndex + 1);
         // make sure we don't have double slashes
         let path = uri;
+        /**
+         * @invariant uri.startsWith('/') || path === uri
+         * @decreases path.length
+         */
         while (basePath.endsWith("/") && path.startsWith("/")) path = path.substring(1);
         // Append the relative uri
         const newUri = basePath + path;
@@ -64,6 +75,11 @@ export function isMobileDevice() {
 }
 let _ismobile: boolean | undefined;
 
+/**
+ * @ensures phone: implies(userAgent.includes('iPhone') || userAgent.includes('iPod') || userAgent.includes('IEMobile'), result)
+ * @ensures tablet: implies(userAgent.includes('iPad') || userAgent.includes('Android'), result)
+ * @ensures desktop: implies(userAgent === 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' || userAgent === 'Mozilla/5.0 (X11; Linux x86_64)', !result)
+ */
 export function isMobileUserAgent(userAgent: string): boolean {
     return /iPhone|iPad|iPod|Android|IEMobile/i.test(userAgent);
 }
@@ -78,6 +94,11 @@ export function isDevelopmentServer() {
     return isDevelopmentHost(url.hostname);
 }
 
+/**
+ * @ensures localhost: implies(hostname === 'localhost', result)
+ * @ensures ipv4: implies(hostname === '127.0.0.1' || hostname === '192.168.178.20', result)
+ * @ensures domain: implies(hostname.endsWith('.com') || hostname.endsWith('.tools'), !result)
+ */
 export function isDevelopmentHost(hostname: string): boolean {
     const isLocalhostOrIpAddress = hostname === "localhost" || /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
     const isDevelopment = hostname === "127.0.0.1" || isLocalhostOrIpAddress;
@@ -162,6 +183,9 @@ export function determineTextureMemoryInBytes(texture: Texture): number {
 
 /**
  * The number of mip levels down to a single pixel.
+ * @requires Number.isFinite(width) && Number.isFinite(height) && Number.isFinite(depth) && depth >= 1
+ * @ensures atLeastOne: result >= 1
+ * @ensures onePixel: implies(width === 1 && height === 1 && depth === 1, result === 1)
  */
 export function getMipLevelCount(width: number, height: number, depth: number): number {
     return Math.floor(Math.log2(Math.max(width, height, depth))) + 1;
@@ -169,6 +193,11 @@ export function getMipLevelCount(width: number, height: number, depth: number): 
 
 /**
  * The size of a texture with all its mip levels, from the size of the largest one. Each level has a quarter of the size of the one before.
+ * @requires 0 <= largestLevelBytes && largestLevelBytes <= 1e15
+ * @requires 1 <= mipLevels && mipLevels <= 32
+ * @ensures empty: implies(largestLevelBytes === 0, result === 0)
+ * @ensures oneLevel: implies(mipLevels === 1 && largestLevelBytes === 4, result === 4)
+ * @ensures nonNegative: result >= 0
  */
 export function getMipChainBytes(largestLevelBytes: number, mipLevels: number): number {
     const totalBytes = (largestLevelBytes * (1 - Math.pow(0.25, mipLevels))) / (1 - 0.25);
@@ -177,6 +206,13 @@ export function getMipChainBytes(largestLevelBytes: number, mipLevels: number): 
 
 /**
  * The size of a pixel. The numbers are the constants of three.js.
+ * @requires texture.format < 1028 || texture.format > 1032
+ * @ensures range: 1 <= result && result <= 16
+ * @ensures rgb: implies(texture.format === 1022 && texture.type === 1009, result === 3)
+ * @ensures rgba: implies(texture.format === 1023 && texture.type === 1009, result === 4)
+ * @ensures rgbaInteger: implies(texture.format === 1033 && texture.type === 1009, result === 4)
+ * @ensures half: implies(texture.format === 1023 && texture.type === 1016, result === 8)
+ * @ensures float: implies(texture.format === 1023 && texture.type === 1015, result === 16)
  */
 function getBytesPerPixel(texture: Texture): number {
     // Determine channel count from format
@@ -250,6 +286,10 @@ export function detectGPUMemory(): number | undefined {
 
 /**
  * A rough estimate of the GPU memory in MB.
+ * @ensures range: 512 <= result && result <= 2048
+ * @ensures nvidia: implies(renderer.includes('NVIDIA'), result === 2048)
+ * @ensures amd: implies(renderer === 'AMD Radeon RX 6800 XT', result === 1024)
+ * @ensures intel: implies(renderer === 'Intel(R) Iris(TM) Plus Graphics 640', result === 512)
  */
 export function estimateGPUMemory(renderer: string): number {
     let estimatedMemory = 512;

@@ -42,6 +42,10 @@ type PromiseGroupResolveResult = {
 
 /**
  * How many frames a group captures. At least 2.
+ * @requires frames === undefined || !Number.isNaN(frames)
+ * @ensures atLeastTwo: result >= 2
+ * @ensures byDefault: implies(frames === undefined, result === 2)
+ * @ensures requested: frames === undefined || frames < 2 || result === frames
  */
 export function getFramesToCapture(frames: number | undefined): number {
     const minFrames = 2; // wait at least 2 frames to capture promises
@@ -50,6 +54,13 @@ export function getFramesToCapture(frames: number | undefined): number {
 
 /**
  * Whether the frames in which a group captures promises are over. Without a start frame, the group still waits for its first promise.
+ * @requires Number.isInteger(frame) && 0 <= frame && frame <= 1000000000
+ * @requires frameStart === undefined || (Number.isInteger(frameStart) && 0 <= frameStart && frameStart <= 1000000000)
+ * @requires Number.isInteger(framesToCapture) && 2 <= framesToCapture && framesToCapture <= 1000000000
+ * @ensures waiting: implies(frameStart === undefined, !result)
+ * @ensures first: frameStart === undefined || frame > frameStart || !result
+ * @ensures last: frameStart === undefined || frame !== frameStart + framesToCapture || !result
+ * @ensures after: frameStart === undefined || frame <= frameStart + framesToCapture || result
  */
 export function isCaptureOver(frame: number, frameStart: number | undefined, framesToCapture: number): boolean {
     return frameStart !== undefined && frame > frameStart + framesToCapture;
@@ -57,6 +68,11 @@ export function isCaptureOver(frame: number, frameStart: number | undefined, fra
 
 /**
  * Whether a group resolves now.
+ * @requires 0 <= awaiting
+ * @ensures abort: implies(aborted, result)
+ * @ensures loading: implies(awaiting > 0 && !aborted, !result)
+ * @ensures capturing: implies(!captureOver && !aborted, !result)
+ * @ensures done: implies(captureOver && awaiting === 0, result)
  */
 export function isGroupFinished(aborted: boolean, awaiting: number, captureOver: boolean): boolean {
     return aborted || (awaiting === 0 && captureOver);
@@ -86,6 +102,7 @@ export class PromiseGroup {
         return this._resolvedCount;
     }
     /** The number of promises that are in-flight
+     * @ensures 0 <= result && result === this._awaiting.length
      */
     get currentlyAwaiting() {
         return this._awaiting.length;

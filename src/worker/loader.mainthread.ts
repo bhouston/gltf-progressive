@@ -20,6 +20,10 @@ const maxWorkers = isMobileDevice() ? 2 : 10;
 
 /**
  * The worker for a request, which are used in turn.
+ * @numeric int
+ * @requires 0 <= id && 1 <= count
+ * @ensures inRange: 0 <= result && result < count
+ * @ensures turn: implies(id < count, result === id)
  */
 function getWorkerIndex(id: number, count: number): number {
     return id % count;
@@ -27,6 +31,8 @@ function getWorkerIndex(id: number, count: number): number {
 
 /**
  * Whether a worker can load the url as it is. The base of a relative url is the page.
+ * @ensures relative: implies(url.startsWith('/') || url.startsWith('./') || url === 'model.glb', !result)
+ * @ensures absolute: implies(url.startsWith('https://') || url.startsWith('http://') || url.startsWith('blob:'), result)
  */
 function isAbsoluteUrl(url: string): boolean {
     return url.startsWith("blob:") || url.startsWith("http:") || url.startsWith("https:");

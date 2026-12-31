@@ -181,6 +181,8 @@ export function configureLoader(loader: GLTFLoader, opts: SmartLoadingHints) {
 
 /**
  * Whether a server of Needle delivers a file.
+ * @ensures needle: implies(hostname === 'needle.tools' || hostname.endsWith('.needle.tools'), result)
+ * @ensures other: implies(!hostname.endsWith('needle.tools'), !result)
  */
 function isNeedleHost(hostname: string): boolean {
     return hostname.endsWith("needle.tools");
@@ -188,6 +190,9 @@ function isNeedleHost(hostname: string): boolean {
 
 /**
  * The header that tells the server which kind of file is accepted.
+ * @ensures progressive: result.includes('progressive=allowed') || !progressive
+ * @ensures complete: result === '*' + '/*;usecase=default' || progressive || usecase !== 'default'
+ * @ensures usecase: result.endsWith('usecase=' + usecase)
  */
 function getAcceptHeader(progressive: boolean, usecase: string): string {
     if (progressive) {

@@ -59,6 +59,9 @@ type TextureLODsMinMaxInfo = {
 
 /**
  * Whether a list of LODs contains a level. Level 0 is the highest resolution.
+ * @requires 0 <= level && Number.isInteger(count) && 0 <= count && count <= 1000
+ * @ensures inside: implies(result, 0 <= level && level < count)
+ * @ensures every: implies(0 <= level && level < count, result)
  */
 function hasLevel(level: number, count: number): boolean {
     return level < count;
@@ -66,6 +69,11 @@ function hasLevel(level: number, count: number): boolean {
 
 /**
  * Whether a level is the version that the root file contains, which comes after the last LOD.
+ * @requires count === undefined || (Number.isInteger(count) && 0 <= count && count <= 1000)
+ * @ensures best: implies(level === 0, !result)
+ * @ensures lod: implies(count !== undefined && level < count, !result)
+ * @ensures last: implies(count !== undefined && level > 0 && level >= count, result)
+ * @ensures single: implies(count === undefined && level > 0, result)
  */
 function isLowResLevel(level: number, count: number | undefined): boolean {
     if (!(level > 0)) return false;
@@ -74,6 +82,9 @@ function isLowResLevel(level: number, count: number | undefined): boolean {
 
 /**
  * Whether a LOD file is loaded with the GLTFLoader.
+ * @ensures glb: implies(url.endsWith('.glb'), result)
+ * @ensures gltf: implies(url.endsWith('.gltf'), result)
+ * @ensures image: implies(url.endsWith('.webp') || url.endsWith('.png') || url.endsWith('.ktx2'), !result)
  */
 function isGltfUrl(url: string): boolean {
     return url.endsWith(".glb") || url.endsWith(".gltf");
@@ -81,6 +92,8 @@ function isGltfUrl(url: string): boolean {
 
 /**
  * The key of a loaded LOD in the cache.
+ * @ensures file: result.startsWith(url)
+ * @ensures object: result.endsWith(guid)
  */
 function getCacheKey(url: string, guid: string): string {
     return url + "_" + guid;
@@ -88,6 +101,8 @@ function getCacheKey(url: string, guid: string): string {
 
 /**
  * Whether a key of the cache belongs to an object.
+ * @ensures own: implies(key.endsWith('_' + guid), result)
+ * @ensures other: implies(!key.includes(guid), !result)
  */
 function isCacheKeyOf(key: string, guid: string): boolean {
     return key.includes(guid);
@@ -95,6 +110,9 @@ function isCacheKeyOf(key: string, guid: string): boolean {
 
 /**
  * The url with the hash of the file, so that a new version is not read from the cache of the browser.
+ * @requires !url.includes('?')
+ * @ensures unchanged: implies(hash === undefined || hash === '', result === url)
+ * @ensures added: hash === undefined || hash === '' || result === url + '?v=' + hash
  */
 function getVersionedUrl(url: string, hash: string | undefined): string {
     return hash ? url + "?v=" + hash : url;
@@ -102,6 +120,10 @@ function getVersionedUrl(url: string, hash: string | undefined): string {
 
 /**
  * Whether a texture has no other user, so that its memory is freed. A texture that was never counted has none.
+ * @requires count === undefined || (Number.isInteger(count) && 0 <= count && count <= 1000000)
+ * @ensures untracked: implies(count === undefined, result)
+ * @ensures last: implies(count === 1, result)
+ * @ensures shared: implies(count !== undefined && count >= 2, !result)
  */
 function isLastUse(count: number | undefined): boolean {
     return !count || count - 1 <= 0;
@@ -109,6 +131,8 @@ function isLastUse(count: number | undefined): boolean {
 
 /**
  * Whether the texture of a material stays, because it has a higher resolution than a LOD that has just been loaded.
+ * @ensures unknown: implies(assignedLevel === undefined, !result)
+ * @ensures better: assignedLevel === undefined || result === (assignedLevel < level)
  */
 function keepsAssignedTexture(assignedLevel: number | undefined, level: number): boolean {
     return assignedLevel !== undefined && assignedLevel < level;
