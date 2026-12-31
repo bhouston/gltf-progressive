@@ -179,6 +179,23 @@ export function configureLoader(loader: GLTFLoader, opts: SmartLoadingHints) {
 
 }
 
+/**
+ * Whether a server of Needle delivers a file.
+ */
+function isNeedleHost(hostname: string): boolean {
+    return hostname.endsWith("needle.tools");
+}
+
+/**
+ * The header that tells the server which kind of file is accepted.
+ */
+function getAcceptHeader(progressive: boolean, usecase: string): string {
+    if (progressive) {
+        return `*/*;progressive=allowed;usecase=${usecase}`;
+    }
+    return `*/*;usecase=${usecase}`;
+}
+
 const originalLoadFunction = GLTFLoader.prototype.load;
 type ArgumentTypes<F extends Function> = F extends (...args: infer A) => any ? A : never;
 function onLoad(this: GLTFLoader, ...args: ArgumentTypes<typeof GLTFLoader.prototype.load>) {
@@ -188,17 +205,12 @@ function onLoad(this: GLTFLoader, ...args: ArgumentTypes<typeof GLTFLoader.proto
 
     const url = new URL(url_str, window.location.href);
 
-    if (url.hostname.endsWith("needle.tools")) {
+    if (isNeedleHost(url.hostname)) {
 
         const progressive: boolean = config?.progressive !== undefined ? config.progressive : true;
         const usecase: string = config?.usecase ? config.usecase : "default";
 
-        if (progressive) {
-            this.requestHeader["Accept"] = `*/*;progressive=allowed;usecase=${usecase}`;
-        }
-        else {
-            this.requestHeader["Accept"] = `*/*;usecase=${usecase}`;
-        }
+        this.requestHeader["Accept"] = getAcceptHeader(progressive, usecase);
 
         url_str = url.toString();
     }

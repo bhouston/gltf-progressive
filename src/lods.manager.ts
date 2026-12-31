@@ -30,6 +30,123 @@ declare type LODChangedEventListener = (args: {
 }) => void;
 
 /**
+ * The interval in frames between two updates of the LODs. It grows while the framerate is low.
+ */
+function getNextUpdateInterval(fps: number, interval: number): number {
+    if (fps < 40 && interval < 10) return interval + 1;
+    if (fps >= 60 && interval > 1) return interval - 1;
+    return interval;
+}
+
+/**
+ * Whether the LODs are updated in a frame. With the interval 0 every frame, with 2 every second frame.
+ */
+function isUpdateFrame(frame: number, interval: number): boolean {
+    return !(interval > 0 && frame % interval != 0);
+}
+
+/**
+ * Whether rendering updates the LODs.
+ */
+function updatesLODsOnRender(opaqueCount: number, materialName: string | undefined, cameraParentType: string | undefined, cameraType: string, stack: number): boolean {
+    // check if we're rendering a postprocessing pass
+    if (opaqueCount === 1) {
+        // pmndrs postprocessing and builtin three postprocessing
+        if (materialName === "EffectMaterial" || materialName === "CopyShader") return false;
+    }
+    // don't update LODs for cube map rendering cameras
+    if (cameraParentType === "CubeCamera") return false;
+    // don't update LODs if we're e.g. rendering a shadow map
+    return !(stack >= 1 && cameraType === "OrthographicCamera");
+}
+
+/**
+ * The density of a mesh LOD. Newer files have one density per primitive.
+ */
+function getLevelDensity(primitiveDensity: number | undefined, density: number): number {
+    return primitiveDensity || density || .00001;
+}
+
+/**
+ * Whether a mesh LOD stays below the target density, which is the desired max amount of triangles when the mesh fills the screen.
+ */
+function isBelowTargetDensity(density: number, coverage: number, targetDensity: number): boolean {
+    const resultingDensity = density / coverage;
+    return resultingDensity < targetDensity;
+}
+
+/**
+ * The texture LOD with the lowest resolution that is still larger than the texture on the screen. Level 0 has the highest resolution.
+ * The result is -1 if saveData or a mobile device rules out every LOD that is large enough.
+ */
+function selectTextureLevel(heights: readonly number[], pixelSize: number, saveData: boolean, isMobile: boolean): number {
+    for (let i = heights.length - 1; i >= 0; i--) {
+        if (saveData && heights[i] >= 2048) {
+            continue; // skip 2k textures when saveData is enabled
+        }
+        if (isMobile && heights[i] > 4096)
+            continue; // skip 8k textures on mobile devices (for now)
+        if (heights[i] > pixelSize || i === 0) return i;
+    }
+    return -1;
+}
+
+/**
+ * The size of an object on the screen in pixels.
+ */
+function getPixelSizeOnScreen(canvasHeight: number, devicePixelRatio: number, coverage: number, isModelViewer: boolean): number {
+    let factor = coverage * 4;
+    if (isModelViewer) {
+        factor *= 1.5;
+    }
+    const screenSize = canvasHeight / devicePixelRatio;
+    return screenSize * factor;
+}
+
+/**
+ * The distance of a box from the center of the screen in one direction. A box that covers the center when it is enlarged has the distance 0.
+ */
+function getDistanceFromCenter(min: number, max: number): number {
+    // enlarge
+    const enlargementFactor = 2.0;
+    const center = (min + max) * 0.5;
+    const enlargedMin = (min - center) * enlargementFactor + center;
+    const enlargedMax = (max - center) * enlargementFactor + center;
+    return enlargedMin < 0 && enlargedMax > 0 ? 0 : Math.min(Math.abs(min), Math.abs(max));
+}
+
+/**
+ * A factor for the quality, which is lower for objects at the edges of vision.
+ */
+function getCentrality(distance: number): number {
+    const centerBoost = 1.5;
+    // heuristically determined to lower quality for objects at the edges of vision
+    return (centerBoost - distance) * (centerBoost - distance) * (centerBoost - distance);
+}
+
+/**
+ * The depth of a box in relation to its size on the screen.
+ */
+function getDepthOnScreen(depth: number, size: number, sizeOnScreen: number): number {
+    return depth / size * sizeOnScreen;
+}
+
+/**
+ * Whether the textures of a material change to a LOD. Without an override, the quality never decreases.
+ */
+function changesTextureLOD(current: number | undefined, level: number, override: number | undefined): boolean {
+    if (override !== undefined && override >= 0) return current !== override;
+    return current === undefined || level < current;
+}
+
+/**
+ * Whether the bounds of a skinned mesh are updated. An interval of 0 or below disables this.
+ */
+function updatesSkinnedMeshBounds(frame: number, offset: number, interval: number): boolean {
+    return interval > 0 && (frame + offset) % interval === 0;
+}
+
+/**
  * The LODsManager class is responsible for managing the LODs and progressive assets in the scene. It will automatically update the LODs based on the camera position, screen coverage and mesh density of the objects.   
  * It must be enabled by calling the `enable` method.     
  * 
@@ -335,51 +452,26 @@ export class LODsManager {
 
         const renderList = this.renderer.renderLists.get(scene, 0);
         const opaque = renderList.opaque;
-        let updateLODs = true;
+        const materialName = opaque.length === 1 ? opaque[0].material.name : undefined;
 
-        // check if we're rendering a postprocessing pass
-        if (opaque.length === 1) {
-            const material = opaque[0].material;
-            // pmndrs postprocessing
-            if (material.name === "EffectMaterial") {
-                updateLODs = false;
-            }
-            // builtin three postprocessing
-            else if (material.name === "CopyShader") {
-                updateLODs = false;
-            }
-        }
-        // don't update LODs for cube map rendering cameras
-        if (camera.parent && camera.parent.type === "CubeCamera") {
-            updateLODs = false;
-        }
-        else if (_stack >= 1) {
-            // don't update LODs if we're e.g. rendering a shadow map
-            if (camera.type === "OrthographicCamera") {
-                updateLODs = false;
-            }
-        }
-
-        if (updateLODs) {
+        if (updatesLODsOnRender(opaque.length, materialName, camera.parent?.type, camera.type, _stack)) {
             if (suppressProgressiveLoading) return;
 
             // If the update interval is set to auto then we check the FPS and adjust the update interval accordingly
             // If performance is low we increase the update interval to reduce the amount of LOD updates
             if (this.updateInterval === "auto") {
-                if (this.#fps < 40 && this.#updateInterval < 10) {
-                    this.#updateInterval += 1;
-                    if (debugProgressiveLoading) console.warn("↓ Reducing LOD updates", this.#updateInterval, this.#fps.toFixed(0));
-                }
-                else if (this.#fps >= 60 && this.#updateInterval > 1) {
-                    this.#updateInterval -= 1;
-                    if (debugProgressiveLoading) console.warn("↑ Increasing LOD updates", this.#updateInterval, this.#fps.toFixed(0));
+                const previousInterval = this.#updateInterval;
+                this.#updateInterval = getNextUpdateInterval(this.#fps, previousInterval);
+                if (debugProgressiveLoading) {
+                    if (this.#updateInterval > previousInterval) console.warn("↓ Reducing LOD updates", this.#updateInterval, this.#fps.toFixed(0));
+                    else if (this.#updateInterval < previousInterval) console.warn("↑ Increasing LOD updates", this.#updateInterval, this.#fps.toFixed(0));
                 }
             }
             else {
                 this.#updateInterval = this.updateInterval;
             }
             // Check if we should update LODs this frame
-            if (this.#updateInterval > 0 && this.#frame % this.#updateInterval != 0) {
+            if (!isUpdateFrame(this.#frame, this.#updateInterval)) {
                 return;
             }
 
@@ -525,16 +617,8 @@ export class LODsManager {
 
         // Check if the material LOD was already updated to a certain level
         // We don't use the userData here because we want to re-run assigning textures if the material has been cloned
-        let update = false;
-        if (material[$currentLOD] === undefined) {
-            update = true;
-        }
-        else if (level < material[$currentLOD]) {
-            update = true;
-        }
-
+        const update = changesTextureLOD(material[$currentLOD], level, overrideLodLevel);
         if (overrideLodLevel !== undefined && overrideLodLevel >= 0) {
-            update = material[$currentLOD] != overrideLodLevel;
             level = overrideLodLevel;
         }
 
@@ -681,7 +765,7 @@ export class LODsManager {
                 }
                 const frameOffset = skinnedMesh[LODsManager.$skinnedMeshBoundsOffset];
 
-                if ((state.frames + frameOffset) % this.skinnedMeshAutoUpdateBoundsInterval === 0) {
+                if (updatesSkinnedMeshBounds(state.frames, frameOffset, this.skinnedMeshAutoUpdateBoundsInterval)) {
                     // use lowres geometry for bounding box calculation
                     const raycastmesh = getRaycastMesh(skinnedMesh);
                     const originalGeometry = skinnedMesh.geometry;
@@ -740,27 +824,9 @@ export class LODsManager {
                 const min = this._tempBox.min;
                 const max = this._tempBox.max;
 
-                let minX = min.x;
-                let minY = min.y;
-                let maxX = max.x;
-                let maxY = max.y;
-
-                // enlarge
-                const enlargementFactor = 2.0;
-                const centerBoost = 1.5;
-                const centerX = (min.x + max.x) * 0.5;
-                const centerY = (min.y + max.y) * 0.5;
-                minX = (minX - centerX) * enlargementFactor + centerX;
-                minY = (minY - centerY) * enlargementFactor + centerY;
-                maxX = (maxX - centerX) * enlargementFactor + centerX;
-                maxY = (maxY - centerY) * enlargementFactor + centerY;
-
-                const xCentrality = minX < 0 && maxX > 0 ? 0 : Math.min(Math.abs(min.x), Math.abs(max.x));
-                const yCentrality = minY < 0 && maxY > 0 ? 0 : Math.min(Math.abs(min.y), Math.abs(max.y));
-                const centrality = Math.max(xCentrality, yCentrality);
-
-                // heuristically determined to lower quality for objects at the edges of vision
-                state.lastCentrality = (centerBoost - centrality) * (centerBoost - centrality) * (centerBoost - centrality);
+                const xCentrality = getDistanceFromCenter(min.x, max.x);
+                const yCentrality = getDistanceFromCenter(min.y, max.y);
+                state.lastCentrality = getCentrality(Math.max(xCentrality, yCentrality));
             }
             else {
                 state.lastCentrality = 1;
@@ -792,7 +858,7 @@ export class LODsManager {
             const max2 = Math.max(boxSize2.x, boxSize2.y);
             const max1 = Math.max(boxSize.x, boxSize.y);
             if (max1 != 0 && max2 != 0)
-                boxSize.z = boxSize2.z / Math.max(boxSize2.x, boxSize2.y) * Math.max(boxSize.x, boxSize.y);
+                boxSize.z = getDepthOnScreen(boxSize2.z, max2, max1);
 
             state.lastScreenCoverage = Math.max(boxSize.x, boxSize.y, boxSize.z);
             state.lastScreenspaceVolume.copy(boxSize);
@@ -836,15 +902,14 @@ export class LODsManager {
             if (mesh_lods && state.lastScreenCoverage > 0) {
                 for (let l = 0; l < mesh_lods.length; l++) {
                     const lod = mesh_lods[l];
-                    const densityForThisLevel = lod.densities?.[primitive_index] || lod.density || .00001;
-                    const resultingDensity = densityForThisLevel / state.lastScreenCoverage;
+                    const densityForThisLevel = getLevelDensity(lod.densities?.[primitive_index], lod.density);
 
                     if (primitive_index > 0 && isDevelopmentServer() && !lod.densities && !globalThis["NEEDLE:MISSING_LOD_PRIMITIVE_DENSITIES"]) {
                         window["NEEDLE:MISSING_LOD_PRIMITIVE_DENSITIES"] = true;
                         console.warn(`[Needle Progressive] Detected usage of mesh without primitive densities. This might cause incorrect LOD level selection: Consider re-optimizing your model by updating your Needle Integration, Needle glTF Pipeline or running optimization again on Needle Cloud.`);
                     }
 
-                    if (resultingDensity < desiredDensity) {
+                    if (isBelowTargetDensity(densityForThisLevel, state.lastScreenCoverage, desiredDensity)) {
                         expectedLevel = l;
                         break;
                     }
@@ -890,35 +955,16 @@ export class LODsManager {
             else {
                 // TODO: should we use the volume as a factor instead?
                 const volume = state.lastScreenspaceVolume.x + state.lastScreenspaceVolume.y + state.lastScreenspaceVolume.z;
-                let factor = state.lastScreenCoverage * 4;
-                if (this.context?.engine === "model-viewer") {
-                    factor *= 1.5;
-                }
-                const screenSize = canvasHeight / window.devicePixelRatio;
-                const pixelSizeOnScreen = screenSize * factor;
-                let foundLod = false;
-                for (let i = texture_lods_minmax.lods.length - 1; i >= 0; i--) {
-                    const lod = texture_lods_minmax.lods[i];
+                const pixelSizeOnScreen = getPixelSizeOnScreen(canvasHeight, window.devicePixelRatio, state.lastScreenCoverage, this.context?.engine === "model-viewer");
+                const level = selectTextureLevel(Array.from(texture_lods_minmax.lods, lod => lod.max_height), pixelSizeOnScreen, saveDataEnabled, isMobileDevice());
+                if (level >= 0) {
+                    result.texture_lod = level;
 
-                    if (saveDataEnabled && lod.max_height >= 2048) {
-                        continue; // skip 2k textures when saveData is enabled
-                    }
-                    if (isMobileDevice() && lod.max_height > 4096)
-                        continue; // skip 8k textures on mobile devices (for now)
-
-
-                    if (lod.max_height > pixelSizeOnScreen || (!foundLod && i === 0)) {
-                        foundLod = true;
-                        result.texture_lod = i;
-
-                        if (debugProgressiveLoading) {
-                            if (result.texture_lod < state.lastLodLevel_Texture) {
-                                const lod_pixel_height = lod.max_height;
-                                console.log(`Texture LOD changed: ${state.lastLodLevel_Texture} → ${result.texture_lod} = ${lod_pixel_height}px \nScreensize: ${pixelSizeOnScreen.toFixed(0)}px, Coverage: ${(100 * state.lastScreenCoverage).toFixed(2)}%, Volume ${volume.toFixed(1)} \n${mesh.name}`);
-                            }
+                    if (debugProgressiveLoading) {
+                        if (result.texture_lod < state.lastLodLevel_Texture) {
+                            const lod_pixel_height = texture_lods_minmax.lods[level].max_height;
+                            console.log(`Texture LOD changed: ${state.lastLodLevel_Texture} → ${result.texture_lod} = ${lod_pixel_height}px \nScreensize: ${pixelSizeOnScreen.toFixed(0)}px, Coverage: ${(100 * state.lastScreenCoverage).toFixed(2)}%, Volume ${volume.toFixed(1)} \n${mesh.name}`);
                         }
-
-                        break;
                     }
                 }
                 // const t = Math.min(1, Math.max(0, state.lastScreenCoverage * 1.1));

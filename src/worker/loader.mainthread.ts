@@ -18,6 +18,20 @@ const workers = new Array<Promise<GLTFLoaderWorker>>();
 let getWorkerId = 0;
 const maxWorkers = isMobileDevice() ? 2 : 10;
 
+/**
+ * The worker for a request, which are used in turn.
+ */
+function getWorkerIndex(id: number, count: number): number {
+    return id % count;
+}
+
+/**
+ * Whether a worker can load the url as it is. The base of a relative url is the page.
+ */
+function isAbsoluteUrl(url: string): boolean {
+    return url.startsWith("blob:") || url.startsWith("http:") || url.startsWith("https:");
+}
+
 export function getWorker(opts?: GLTFLoaderWorkerOptions): Promise<GLTFLoaderWorker> {
     if (workers.length < maxWorkers) {
         const index = workers.length;
@@ -26,7 +40,7 @@ export function getWorker(opts?: GLTFLoaderWorkerOptions): Promise<GLTFLoaderWor
         workers.push(worker);
         return worker;
     }
-    const index = (getWorkerId++) % workers.length;
+    const index = getWorkerIndex(getWorkerId++, workers.length);
     const worker = workers[index];
     return worker;
 }
@@ -90,7 +104,7 @@ class GLTFLoaderWorker {
             // make blob url
             url = URL.createObjectURL(new Blob([url]));
         }
-        else if (!url.startsWith("blob:") && !url.startsWith("http:") && !url.startsWith("https:")) {
+        else if (!isAbsoluteUrl(url)) {
             url = new URL(url, window.location.href).toString();
         }
 

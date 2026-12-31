@@ -57,6 +57,63 @@ type TextureLODsMinMaxInfo = {
 
 
 
+/**
+ * Whether a list of LODs contains a level. Level 0 is the highest resolution.
+ */
+function hasLevel(level: number, count: number): boolean {
+    return level < count;
+}
+
+/**
+ * Whether a level is the version that the root file contains, which comes after the last LOD.
+ */
+function isLowResLevel(level: number, count: number | undefined): boolean {
+    if (!(level > 0)) return false;
+    return count === undefined || level >= count;
+}
+
+/**
+ * Whether a LOD file is loaded with the GLTFLoader.
+ */
+function isGltfUrl(url: string): boolean {
+    return url.endsWith(".glb") || url.endsWith(".gltf");
+}
+
+/**
+ * The key of a loaded LOD in the cache.
+ */
+function getCacheKey(url: string, guid: string): string {
+    return url + "_" + guid;
+}
+
+/**
+ * Whether a key of the cache belongs to an object.
+ */
+function isCacheKeyOf(key: string, guid: string): boolean {
+    return key.includes(guid);
+}
+
+/**
+ * The url with the hash of the file, so that a new version is not read from the cache of the browser.
+ */
+function getVersionedUrl(url: string, hash: string | undefined): string {
+    return hash ? url + "?v=" + hash : url;
+}
+
+/**
+ * Whether a texture has no other user, so that its memory is freed. A texture that was never counted has none.
+ */
+function isLastUse(count: number | undefined): boolean {
+    return !count || count - 1 <= 0;
+}
+
+/**
+ * Whether the texture of a material stays, because it has a higher resolution than a LOD that has just been loaded.
+ */
+function keepsAssignedTexture(assignedLevel: number | undefined, level: number): boolean {
+    return assignedLevel !== undefined && assignedLevel < level;
+}
+
 // #region EXT
 
 /**
@@ -243,7 +300,7 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
                 if (level === undefined) return lodInformation != undefined;
                 if (lodInformation) {
                     if (Array.isArray(lodInformation.lods)) {
-                        return level < lodInformation.lods.length;
+                        return hasLevel(level, lodInformation.lods.length);
                     }
                     return level === 0;
                 }
@@ -457,7 +514,7 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
                         // This is necessary for cases where e.g. a texture is updated via an explicit call to assignTextureLOD
                         if (assigned && !debug) {
                             const assignedLOD = this.getAssignedLODInformation(assigned as any);
-                            if (assignedLOD && assignedLOD?.level < level) {
+                            if (assignedLOD && keepsAssignedTexture(assignedLOD.level, level)) {
                                 if (debug === "verbose")
                                     console.warn("Assigned texture level is already higher: ", assignedLOD.level, level, material, assigned, tex);
 
@@ -731,7 +788,7 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
 
             // Dispose previously loaded LOD entries
             for (const [key, entry] of this.cache) {
-                if (key.includes(guid)) {
+                if (isCacheKeyOf(key, guid)) {
                     this._disposeCacheEntry(entry);
                     this.cache.delete(key);
                 }
@@ -853,7 +910,7 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
         }
 
         const newCount = count - 1;
-        if (newCount <= 0) {
+        if (isLastUse(count)) {
             this.textureRefCounts.delete(uuid);
             if (debug || debugGC) {
                 logDebugInfo(`[gltf-progressive] Memory: Dispose texture`, newCount);
@@ -918,27 +975,17 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
         }
         else {
 
-            if (level > 0) {
-                let useLowRes = false;
-                const hasMultipleLevels = Array.isArray(lodInfo.lods);
-                if (hasMultipleLevels && level >= lodInfo.lods.length) {
-                    useLowRes = true;
+            if (isLowResLevel(level, Array.isArray(lodInfo.lods) ? lodInfo.lods.length : undefined)) {
+                const lowresRef = this.lowresCache.get(LODKEY);
+                if (lowresRef) {
+                    const lowres = lowresRef.deref();
+                    if (lowres) return lowres as T;
+                    // Resource was GC'd, remove stale entry
+                    this.lowresCache.delete(LODKEY);
+                    if (debug) console.log(`[gltf-progressive] Lowres cache entry was GC'd: ${LODKEY}`);
                 }
-                else if (!hasMultipleLevels) {
-                    useLowRes = true;
-                }
-                if (useLowRes) {
-                    const lowresRef = this.lowresCache.get(LODKEY);
-                    if (lowresRef) {
-                        const lowres = lowresRef.deref();
-                        if (lowres) return lowres as T;
-                        // Resource was GC'd, remove stale entry
-                        this.lowresCache.delete(LODKEY);
-                        if (debug) console.log(`[gltf-progressive] Lowres cache entry was GC'd: ${LODKEY}`);
-                    }
-                    // Fallback to current if lowres was GC'd
-                    return null;
-                }
+                // Fallback to current if lowres was GC'd
+                return null;
             }
 
             /** the unresolved LOD url */
@@ -957,13 +1004,13 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
             const lod_url = resolveUrl(LOD.url, unresolved_lod_url);
 
             // check if the requested file needs to be loaded via a GLTFLoader
-            if (lod_url.endsWith(".glb") || lod_url.endsWith(".gltf")) {
+            if (isGltfUrl(lod_url)) {
                 if (!lodInfo.guid) {
                     console.warn("missing pointer for glb/gltf texture", lodInfo);
                     return null;
                 }
                 // check if the requested file has already been loaded
-                const KEY = lod_url + "_" + lodInfo.guid;
+                const KEY = getCacheKey(lod_url, lodInfo.guid);
 
                 const slot = await this.queue.slot(lod_url);
 
@@ -1093,10 +1140,7 @@ export class NEEDLE_progressive implements GLTFLoaderPlugin {
 
                     let url = lod_url;
                     if (ext && Array.isArray(ext.lods)) {
-                        const lodinfo = ext.lods[level];
-                        if (lodinfo.hash) {
-                            url += "?v=" + lodinfo.hash;
-                        }
+                        url = getVersionedUrl(url, ext.lods[level].hash);
                     }
                     const gltf = await loader.loadAsync(url).catch(err => {
                         console.error(`Error loading LOD ${level} from ${lod_url}\n`, err);

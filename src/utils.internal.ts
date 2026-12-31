@@ -10,11 +10,21 @@ export function getParam(name: string): boolean | string {
     if (typeof window === "undefined") return false;
     const url = new URL(window.location.href);
     const param = url.searchParams.get(name);
+    return parseParam(param);
+}
+
+/**
+ * The value of a query parameter: `?name` turns it on, `?name=0` and `?name=false` turn it off, and any other value is returned as it is.
+ */
+export function parseParam(param: string | null): boolean | string {
     if (param == null || param === "0" || param === "false") return false;
     if (param === "") return true;
     return param;
 }
 
+/**
+ * Resolves the path of a LOD file, which is relative to the file that refers to it.
+ */
 export function resolveUrl(source: string | undefined, uri: string): string {
     if (uri === undefined || source === undefined) {
         return uri;
@@ -32,9 +42,10 @@ export function resolveUrl(source: string | undefined, uri: string): string {
         // Take the source uri as the base path
         const basePath = source.substring(0, pathIndex + 1);
         // make sure we don't have double slashes
-        while (basePath.endsWith("/") && uri.startsWith("/")) uri = uri.substring(1);
+        let path = uri;
+        while (basePath.endsWith("/") && path.startsWith("/")) path = path.substring(1);
         // Append the relative uri
-        const newUri = basePath + uri;
+        const newUri = basePath + path;
         // newUri = new URL(newUri, globalThis.location.href).href;
         return newUri;
     }
@@ -47,11 +58,15 @@ export function resolveUrl(source: string | undefined, uri: string): string {
  */
 export function isMobileDevice() {
     if (_ismobile !== undefined) return _ismobile;
-    _ismobile = /iPhone|iPad|iPod|Android|IEMobile/i.test(navigator.userAgent);
+    _ismobile = isMobileUserAgent(navigator.userAgent);
     if (getParam("debugprogressive")) console.log("[glTF Progressive]: isMobileDevice", _ismobile);
     return _ismobile;
 }
 let _ismobile: boolean | undefined;
+
+export function isMobileUserAgent(userAgent: string): boolean {
+    return /iPhone|iPad|iPod|Android|IEMobile/i.test(userAgent);
+}
 
 /**
  * Check if we are running in a development server (localhost or ip address).
@@ -60,8 +75,12 @@ let _ismobile: boolean | undefined;
 export function isDevelopmentServer() {
     if (typeof window === "undefined") return false;
     const url = new URL(window.location.href);
-    const isLocalhostOrIpAddress = url.hostname === "localhost" || /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(url.hostname);
-    const isDevelopment = url.hostname === "127.0.0.1" || isLocalhostOrIpAddress;
+    return isDevelopmentHost(url.hostname);
+}
+
+export function isDevelopmentHost(hostname: string): boolean {
+    const isLocalhostOrIpAddress = hostname === "localhost" || /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
+    const isDevelopment = hostname === "127.0.0.1" || isLocalhostOrIpAddress;
     return isDevelopment;
 }
 
@@ -136,12 +155,29 @@ export function determineTextureMemoryInBytes(texture: Texture): number {
     const width = texture.image?.width ?? 0;
     const height = texture.image?.height ?? 0;
     const depth = texture.image?.depth ?? 1;
-    const mipLevels = Math.floor(Math.log2(Math.max(width, height, depth))) + 1;
+    const mipLevels = getMipLevelCount(width, height, depth);
     const bytesPerPixel = getBytesPerPixel(texture);
-    const totalBytes = (width * height * depth * bytesPerPixel * (1 - Math.pow(0.25, mipLevels))) / (1 - 0.25);
+    return getMipChainBytes(width * height * depth * bytesPerPixel, mipLevels);
+}
+
+/**
+ * The number of mip levels down to a single pixel.
+ */
+export function getMipLevelCount(width: number, height: number, depth: number): number {
+    return Math.floor(Math.log2(Math.max(width, height, depth))) + 1;
+}
+
+/**
+ * The size of a texture with all its mip levels, from the size of the largest one. Each level has a quarter of the size of the one before.
+ */
+export function getMipChainBytes(largestLevelBytes: number, mipLevels: number): number {
+    const totalBytes = (largestLevelBytes * (1 - Math.pow(0.25, mipLevels))) / (1 - 0.25);
     return totalBytes;
 }
 
+/**
+ * The size of a pixel. The numbers are the constants of three.js.
+ */
 function getBytesPerPixel(texture: Texture): number {
     // Determine channel count from format
     let channels = 4; // Default RGBA
@@ -200,14 +236,7 @@ export function detectGPUMemory(): number | undefined {
             const vendor = gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL);
             const renderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
             // Estimate memory based on renderer information (this is a very rough estimate)
-            let estimatedMemory = 512;
-            if (/NVIDIA/i.test(renderer)) {
-                estimatedMemory = 2048;
-            } else if (/AMD/i.test(renderer)) {
-                estimatedMemory = 1024;
-            } else if (/Intel/i.test(renderer)) {
-                estimatedMemory = 512;
-            }
+            const estimatedMemory = estimateGPUMemory(renderer);
             rendererInfo = { vendor, renderer, estimatedMemory };
             return estimatedMemory;
         }
@@ -217,4 +246,19 @@ export function detectGPUMemory(): number | undefined {
     }
 
     return undefined;
+}
+
+/**
+ * A rough estimate of the GPU memory in MB.
+ */
+export function estimateGPUMemory(renderer: string): number {
+    let estimatedMemory = 512;
+    if (/NVIDIA/i.test(renderer)) {
+        estimatedMemory = 2048;
+    } else if (/AMD/i.test(renderer)) {
+        estimatedMemory = 1024;
+    } else if (/Intel/i.test(renderer)) {
+        estimatedMemory = 512;
+    }
+    return estimatedMemory;
 }

@@ -41,6 +41,28 @@ type PromiseGroupResolveResult = {
 }
 
 /**
+ * How many frames a group captures. At least 2.
+ */
+export function getFramesToCapture(frames: number | undefined): number {
+    const minFrames = 2; // wait at least 2 frames to capture promises
+    return Math.max(frames ?? minFrames, minFrames); // default to 2 frames and make sure it's at least 2 frames
+}
+
+/**
+ * Whether the frames in which a group captures promises are over. Without a start frame, the group still waits for its first promise.
+ */
+export function isCaptureOver(frame: number, frameStart: number | undefined, framesToCapture: number): boolean {
+    return frameStart !== undefined && frame > frameStart + framesToCapture;
+}
+
+/**
+ * Whether a group resolves now.
+ */
+export function isGroupFinished(aborted: boolean, awaiting: number, captureOver: boolean): boolean {
+    return aborted || (awaiting === 0 && captureOver);
+}
+
+/**
  * A group of promises that can be awaited together.  
  * This is used for awaiting LOD 
  */
@@ -63,7 +85,8 @@ export class PromiseGroup {
     get resolvedCount() {
         return this._resolvedCount;
     }
-    /** The number of promises that are in-flight */
+    /** The number of promises that are in-flight
+     */
     get currentlyAwaiting() {
         return this._awaiting.length;
     }
@@ -87,8 +110,7 @@ export class PromiseGroup {
     private _maxPromisesPerObject: number = 1;
 
     constructor(frame: number, options: PromiseGroupOptions) {
-        const minFrames = 2; // wait at least 2 frames to capture promises
-        const framesToCapture = Math.max(options.frames ?? minFrames, minFrames); // default to 2 frames and make sure it's at least 2 frames
+        const framesToCapture = getFramesToCapture(options.frames);
         this._frame_start = options.waitForFirstCapture ? undefined : frame;
         this._frames_to_capture = framesToCapture;
         this.ready = new Promise<PromiseGroupResolveResult>((resolve) => {
@@ -117,7 +139,7 @@ export class PromiseGroup {
         }
 
         // If we've passes the frame capture end frame and didn't add any promises, we resolve immediately
-        if (this._signal?.aborted || (this._awaiting.length === 0 && (this._frame_start !== undefined && (frame > this._frame_start + this._frames_to_capture)))) {
+        if (isGroupFinished(this._signal?.aborted ?? false, this._awaiting.length, isCaptureOver(frame, this._frame_start, this._frames_to_capture))) {
             this.resolveNow();
         }
     }
@@ -129,7 +151,7 @@ export class PromiseGroup {
             if (debug) console.warn("PromiseGroup: Trying to add a promise to a resolved group, ignoring.");
             return;
         }
-        if (this._frame_start !== undefined && this._currentFrame > this._frame_start + this._frames_to_capture) {
+        if (isCaptureOver(this._currentFrame, this._frame_start, this._frames_to_capture)) {
             return; // we are not capturing any more promises
         }
         if (this._maxPromisesPerObject >= 1) {
