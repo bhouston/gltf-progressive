@@ -41,7 +41,8 @@
     "build:lib": "tsc --rootDir ./src --outDir ./dist/lib --noEmit false --declaration --incremental false --sourceMap false && node tools/compile.mjs",
     "test:tsc": "tsc --noEmit",
     "lint": "eslint --ext .ts src",
-    "lint:fix": "eslint --ext .ts src --fix"
+    "lint:fix": "eslint --ext .ts src --fix",
+    "verify": "vsc"
   },
   "files": [
     "lib",
@@ -82,6 +83,8 @@
     "nodemon": "^3.1.4",
     "npm-watch": "^0.13.0",
     "three": ">= 0.160.0",
+    "typescript": "5.9.3",
+    "verifyscript": "0.0.24",
     "vite": "7"
   },
   "publishConfig": {
