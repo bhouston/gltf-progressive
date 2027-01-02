@@ -84,7 +84,7 @@
     "npm-watch": "^0.13.0",
     "three": ">= 0.160.0",
     "typescript": "5.9.3",
-    "verifyscript": "0.0.24",
+    "verifyscript": "0.0.26",
     "vite": "7"
   },
   "publishConfig": {
